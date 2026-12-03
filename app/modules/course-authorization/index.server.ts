@@ -14,6 +14,10 @@ export function createCourseAuthorization(database: Db) {
       authorization.requireStaff(database, request, courseId),
     requireInstructorOrAdmin: (request: Request) =>
       authorization.requireInstructorOrAdmin(database, request),
+    requireManagement: (
+      request: Request,
+      errors: authorization.ManagementErrors
+    ) => authorization.requireManagement(database, request, errors),
     requireUserId: authorization.requireUserId,
   };
 }
