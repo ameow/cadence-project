@@ -7,19 +7,10 @@ import { setCurrentUserId } from "~/lib/session";
 const database = vi.hoisted(() => ({
   current: undefined as ReturnType<typeof createTestDb> | undefined,
 }));
-vi.mock("~/db", () => ({
-  db: new Proxy(
-    {},
-    {
-      get(_target, key) {
-        const db = database.current;
-        if (!db) throw new Error("Test database not initialized");
-        const value = Reflect.get(db, key);
-        return typeof value === "function" ? value.bind(db) : value;
-      },
-    }
-  ),
-}));
+vi.mock("~/db", async () => {
+  const { createTestDatabaseProxy } = await import("~/test/database-proxy");
+  return { db: createTestDatabaseProxy(() => database.current) };
+});
 import { loader as roster } from "./instructor.$courseId.students";
 import { loader as preview } from "./instructor.$courseId.modules.$moduleId";
 

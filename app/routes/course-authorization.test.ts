@@ -3,25 +3,17 @@ import { eq } from "drizzle-orm";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
 import { markdown } from "~/lib/text";
+import { createFormRequest } from "~/test/requests";
 import { setCurrentUserId } from "~/lib/session";
 
 // Bind the production route and authorization queries to one real migrated DB.
 const database = vi.hoisted(() => ({
   current: undefined as ReturnType<typeof createTestDb> | undefined,
 }));
-vi.mock("~/db", () => ({
-  db: new Proxy(
-    {},
-    {
-      get(_target, key) {
-        const db = database.current;
-        if (!db) throw new Error("Test database not initialized");
-        const value = Reflect.get(db, key);
-        return typeof value === "function" ? value.bind(db) : value;
-      },
-    }
-  ),
-}));
+vi.mock("~/db", async () => {
+  const { createTestDatabaseProxy } = await import("~/test/database-proxy");
+  return { db: createTestDatabaseProxy(() => database.current) };
+});
 import { action as reply } from "./instructor.questions";
 import {
   action as lessonAction,
@@ -63,20 +55,8 @@ beforeEach(() => {
     .returning()
     .get().id;
 });
-async function post(fields: Record<string, string>, userId?: number) {
-  const headers = new Headers();
-  if (userId)
-    headers.set(
-      "Cookie",
-      await setCurrentUserId(new Request("https://cadence.test"), userId)
-    );
-  const form = new FormData();
-  for (const [key, value] of Object.entries(fields)) form.set(key, value);
-  return new Request("https://cadence.test", {
-    method: "POST",
-    headers,
-    body: form,
-  });
+function post(fields: Record<string, string>, userId?: number) {
+  return createFormRequest(userId, fields);
 }
 function replyArgs(request: Request) {
   return { request, params: {}, context: {} } as Parameters<typeof reply>[0];
