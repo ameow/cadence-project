@@ -183,16 +183,54 @@ export async function requireStaff(
  * Throws unless the user is an instructor or an admin, without tying them to a
  * particular course — for pages that span all of someone's courses.
  */
-export async function requireInstructorOrAdmin(db: Db, request: Request) {
-  const userId = await requireUserId(request);
+export async function requireInstructorOrAdmin(
+  db: Db,
+  request: Request,
+  errors: ManagementErrors = {
+    unauthenticated: "Select a user from the DevUI panel.",
+    forbidden: "Only instructors can access this page.",
+  }
+) {
+  const userId = await getCurrentUserId(request);
+  if (!userId) throw data(errors.unauthenticated, { status: 401 });
   const user = getUserById(db, userId);
 
   if (
     !user ||
     (user.role !== UserRole.Instructor && user.role !== UserRole.Admin)
   ) {
-    throw data("Only instructors can access this page.", { status: 403 });
+    throw data(errors.forbidden, { status: 403 });
   }
 
   return { userId, user, isAdmin: user.role === UserRole.Admin };
+}
+
+export type ManagementErrors = {
+  unauthenticated: string;
+  forbidden: string;
+};
+
+/** Check identity and role before routes parse parameters or load resources. */
+export async function requireManagement(
+  db: Db,
+  request: Request,
+  errors: ManagementErrors
+) {
+  const { userId, user } = await requireInstructorOrAdmin(db, request, errors);
+
+  return {
+    /** Routes may handle missing courses first, or combine absence and denial. */
+    requireCourse<T extends { instructorId: number }>(
+      course: T | undefined,
+      forbidden: string
+    ): T {
+      if (
+        !course ||
+        (course.instructorId !== userId && user.role !== UserRole.Admin)
+      ) {
+        throw data(forbidden, { status: 403 });
+      }
+      return course;
+    },
+  };
 }

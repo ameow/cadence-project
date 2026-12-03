@@ -196,3 +196,130 @@ it("an owner who is now a Student retains independent author permission to delet
     )
   ).toEqual({ ok: true });
 });
+
+import {
+  loader as courseLoader,
+  action as courseAction,
+} from "./instructor.$courseId";
+function courseArgs(request: Request, courseId = String(base.course.id)) {
+  return { request, params: { courseId }, context: {} } as Parameters<
+    typeof courseAction
+  >[0];
+}
+
+it.each([
+  [
+    "loader",
+    courseLoader,
+    "Select a user from the DevUI panel to manage courses.",
+    "Only instructors and admins can access this page.",
+  ],
+  [
+    "action",
+    courseAction,
+    "You must be logged in.",
+    "Only instructors and admins can edit courses.",
+  ],
+] as const)(
+  "course editor %s preserves identity/role/parameter/course/ownership precedence",
+  async (kind, operation, identityError, roleError) => {
+    for (const [id, message, status] of [
+      [undefined, identityError, 401],
+      [999, roleError, 403],
+      [base.user.id, roleError, 403],
+      [base.instructor.id, roleError, 403],
+    ] as const) {
+      await expect(
+        operation(courseArgs(await post({}, id), "invalid"))
+      ).rejects.toMatchObject({ data: message, init: { status } });
+    }
+    const db = database.current;
+    if (!db) throw new Error("Test database not initialized");
+    db.update(schema.users)
+      .set({ role: schema.UserRole.Instructor })
+      .where(eq(schema.users.id, base.user.id))
+      .run();
+    await expect(
+      operation(courseArgs(await post({}, base.user.id), "invalid"))
+    ).rejects.toMatchObject({
+      data: kind === "loader" ? "Invalid course ID." : "Invalid parameters",
+      init: { status: 400 },
+    });
+    await expect(
+      operation(courseArgs(await post({}, base.user.id), "999"))
+    ).rejects.toMatchObject({
+      data: "Course not found.",
+      init: { status: 404 },
+    });
+    await expect(
+      operation(courseArgs(await post({}, base.user.id)))
+    ).rejects.toMatchObject({
+      data: "You can only edit your own courses.",
+      init: { status: 403 },
+    });
+  }
+);
+
+it.each([schema.UserRole.Instructor, schema.UserRole.Admin])(
+  "permitted editor role %s loads and mutates without Enrollment",
+  async (role) => {
+    const db = database.current;
+    if (!db) throw new Error("Test database not initialized");
+    const id =
+      role === schema.UserRole.Instructor ? base.instructor.id : base.user.id;
+    db.update(schema.users).set({ role }).where(eq(schema.users.id, id)).run();
+    expect(await courseLoader(courseArgs(await post({}, id)))).toMatchObject({
+      course: { title: base.course.title },
+      lessonCount: 1,
+      enrollmentCount: 0,
+    });
+    expect(
+      await courseAction(
+        courseArgs(
+          await post({ intent: "update-title", title: "Revised title" }, id)
+        )
+      )
+    ).toEqual({ success: true, field: "title" });
+    expect(await courseLoader(courseArgs(await post({}, id)))).toMatchObject({
+      course: { title: "Revised title" },
+    });
+    expect(await courseAction(courseArgs(await post({}, id)))).toMatchObject({
+      data: { error: expect.any(String) },
+      init: { status: 400 },
+    });
+  }
+);
+
+it.each(["former Instructor", "Student", "other Instructor"])(
+  "direct denied %s submissions leave course content unchanged",
+  async (kind) => {
+    const db = database.current;
+    if (!db) throw new Error("Test database not initialized");
+    const id = kind === "former Instructor" ? base.instructor.id : base.user.id;
+    if (kind === "other Instructor")
+      db.update(schema.users)
+        .set({ role: schema.UserRole.Instructor })
+        .where(eq(schema.users.id, id))
+        .run();
+    await expect(
+      courseAction(
+        courseArgs(
+          await post({ intent: "update-title", title: "Forbidden title" }, id)
+        )
+      )
+    ).rejects.toMatchObject({
+      data:
+        kind === "other Instructor"
+          ? "You can only edit your own courses."
+          : "Only instructors and admins can edit courses.",
+      init: { status: 403 },
+    });
+    db.update(schema.users)
+      .set({ role: schema.UserRole.Admin })
+      .where(eq(schema.users.id, base.user.id))
+      .run();
+    expect(
+      await courseLoader(courseArgs(await post({}, base.user.id)))
+    ).toMatchObject({ course: { title: base.course.title } });
+  }
+);

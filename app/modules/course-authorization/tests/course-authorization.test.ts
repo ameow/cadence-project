@@ -276,3 +276,91 @@ it("a Platform Admin has PPP exemption on another Instructor's course", async ()
     pppBlocked: false,
   });
 });
+
+it.each([false, true])(
+  "an owning Instructor can manage with Enrollment %s and a differing PPP country",
+  async (enrolled) => {
+    db.update(schema.courses)
+      .set({ price: 10000, pppEnabled: true })
+      .where(eq(schema.courses.id, base.course.id))
+      .run();
+    db.insert(schema.purchases)
+      .values({
+        userId: base.instructor.id,
+        courseId: base.course.id,
+        country: "IN",
+        amountPaid: 4000,
+      })
+      .run();
+    if (enrolled)
+      db.insert(schema.enrollments)
+        .values({ userId: base.instructor.id, courseId: base.course.id })
+        .run();
+    const manager = await auth.requireManagement(
+      await request(base.instructor.id, "US"),
+      { unauthenticated: "Sign in to edit.", forbidden: "Instructors only." }
+    );
+    expect(manager.requireCourse(base.course, "Not your course.")).toEqual(
+      base.course
+    );
+  }
+);
+
+it.each([
+  ["owning Instructor", schema.UserRole.Instructor, true, true],
+  ["other Instructor", schema.UserRole.Instructor, false, false],
+  ["Platform Admin", schema.UserRole.Admin, false, true],
+  ["Student", schema.UserRole.Student, false, false],
+  ["former Instructor", schema.UserRole.Student, true, false],
+] as const)("management policy for %s", async (_kind, role, owns, allowed) => {
+  const id = owns ? base.instructor.id : base.user.id;
+  db.update(schema.users).set({ role }).where(eq(schema.users.id, id)).run();
+  const operation = auth.requireManagement(await request(id, "US"), {
+    unauthenticated: "Custom identity denial",
+    forbidden: "Custom role denial",
+  });
+  if (role === schema.UserRole.Student) {
+    await expect(operation).rejects.toMatchObject({
+      data: "Custom role denial",
+      init: { status: 403 },
+    });
+    return;
+  }
+  const manager = await operation;
+  if (allowed)
+    expect(
+      manager.requireCourse(base.course, "Custom ownership denial")
+    ).toEqual(base.course);
+  else
+    expect(() =>
+      manager.requireCourse(base.course, "Custom ownership denial")
+    ).toThrowError(
+      expect.objectContaining({
+        data: "Custom ownership denial",
+        init: { status: 403 },
+      })
+    );
+  expect(() =>
+    manager.requireCourse(undefined, "Course not found or not yours.")
+  ).toThrowError(
+    expect.objectContaining({
+      data: "Course not found or not yours.",
+      init: { status: 403 },
+    })
+  );
+});
+
+it.each([undefined, 999])(
+  "management keeps absent/deleted identity %s errors distinct",
+  async (id) => {
+    await expect(
+      auth.requireManagement(await request(id), {
+        unauthenticated: "Custom identity denial",
+        forbidden: "Custom role denial",
+      })
+    ).rejects.toMatchObject({
+      data: id === undefined ? "Custom identity denial" : "Custom role denial",
+      init: { status: id === undefined ? 401 : 403 },
+    });
+  }
+);
