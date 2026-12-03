@@ -1,26 +1,22 @@
 import { data } from "react-router";
 import { eq, and } from "drizzle-orm";
-import { db } from "~/db";
-import {
-  UserRole,
-  users,
-  courses,
-  enrollments,
-  purchases,
-} from "~/db/schema";
+import type { db as applicationDb } from "~/db";
+import { UserRole, users, courses, enrollments, purchases } from "~/db/schema";
 import { getCurrentUserId } from "~/lib/session";
 import { resolveCountry } from "~/lib/country.server";
 import { checkPppAccess } from "~/lib/ppp";
 
-function getUserById(id: number) {
+export type Db = typeof applicationDb;
+
+function getUserById(db: Db, id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
 }
 
-function getCourseById(id: number) {
+function getCourseById(db: Db, id: number) {
   return db.select().from(courses).where(eq(courses.id, id)).get();
 }
 
-function findEnrollment(userId: number, courseId: number) {
+function findEnrollment(db: Db, userId: number, courseId: number) {
   return db
     .select()
     .from(enrollments)
@@ -30,11 +26,11 @@ function findEnrollment(userId: number, courseId: number) {
     .get();
 }
 
-function isUserEnrolled(userId: number, courseId: number) {
-  return !!findEnrollment(userId, courseId);
+function isUserEnrolled(db: Db, userId: number, courseId: number) {
+  return !!findEnrollment(db, userId, courseId);
 }
 
-function findPurchase(userId: number, courseId: number) {
+function findPurchase(db: Db, userId: number, courseId: number) {
   return db
     .select()
     .from(purchases)
@@ -50,9 +46,9 @@ export type Access = {
   userId: number | null;
   user: ReturnType<typeof getUserById>;
   isAdmin: boolean;
-  /** The instructor who owns this specific course. */
+  /** Ownership, independent of the person’s current role. */
   isOwningInstructor: boolean;
-  /** Owning instructor or admin — the people who speak for the course. */
+  /** Current owning Instructor or Platform Admin: discussion staff permission. */
   isStaff: boolean;
   enrolled: boolean;
   pppBlocked: boolean;
@@ -60,7 +56,7 @@ export type Access = {
   pppPurchaseCountry: string | null;
   /**
    * May they read the course's content (lesson bodies, comments)?
-   * Staff always can. Students need an enrollment that isn't PPP-blocked.
+   * Owners and Platform Admins always can. Students need an enrollment that isn't PPP-blocked.
    */
   canViewContent: boolean;
 };
@@ -79,30 +75,33 @@ const SIGNED_OUT: Access = {
 };
 
 export async function getAccess(
+  db: Db,
   request: Request,
   courseId: number
 ): Promise<Access> {
   const userId = await getCurrentUserId(request);
   if (!userId) return SIGNED_OUT;
 
-  const user = getUserById(userId);
+  const user = getUserById(db, userId);
   if (!user) return SIGNED_OUT;
 
-  const course = getCourseById(courseId);
+  const course = getCourseById(db, courseId);
   const isAdmin = user.role === UserRole.Admin;
   const isOwningInstructor = course?.instructorId === userId;
-  const isStaff = isAdmin || isOwningInstructor;
-  const enrolled = isUserEnrolled(userId, courseId);
+  const isStaff =
+    isAdmin || (isOwningInstructor && user.role === UserRole.Instructor);
+  const canReadAsOwner = isAdmin || isOwningInstructor;
+  const enrolled = isUserEnrolled(db, userId, courseId);
 
-  // PPP only restricts students who bought at a discount — staff are exempt.
+  // Ownership keeps the reading exemption even after an Instructor role change.
   let ppp = {
     blocked: false,
     blockedCountry: null as string | null,
     purchaseCountry: null as string | null,
   };
 
-  if (enrolled && !isStaff && course) {
-    const purchase = findPurchase(userId, courseId);
+  if (enrolled && !canReadAsOwner && course) {
+    const purchase = findPurchase(db, userId, courseId);
     const currentCountry = await resolveCountry(request);
     ppp = checkPppAccess(
       course.price,
@@ -122,7 +121,7 @@ export async function getAccess(
     pppBlocked: ppp.blocked,
     pppBlockedCountry: ppp.blockedCountry,
     pppPurchaseCountry: ppp.purchaseCountry,
-    canViewContent: isStaff || (enrolled && !ppp.blocked),
+    canViewContent: canReadAsOwner || (enrolled && !ppp.blocked),
   };
 }
 
@@ -142,10 +141,11 @@ export async function requireUserId(request: Request): Promise<number> {
  * Use in actions — loader guards don't protect actions.
  */
 export async function requireContentAccess(
+  db: Db,
   request: Request,
   courseId: number
 ): Promise<Access> {
-  const access = await getAccess(request, courseId);
+  const access = await getAccess(db, request, courseId);
 
   if (!access.userId) {
     throw data("Select a user from the DevUI panel.", { status: 401 });
@@ -162,10 +162,11 @@ export async function requireContentAccess(
  * Throws unless the user is the course's own instructor, or an admin.
  */
 export async function requireStaff(
+  db: Db,
   request: Request,
   courseId: number
 ): Promise<Access> {
-  const access = await getAccess(request, courseId);
+  const access = await getAccess(db, request, courseId);
 
   if (!access.userId) {
     throw data("Select a user from the DevUI panel.", { status: 401 });
@@ -182,9 +183,9 @@ export async function requireStaff(
  * Throws unless the user is an instructor or an admin, without tying them to a
  * particular course — for pages that span all of someone's courses.
  */
-export async function requireInstructorOrAdmin(request: Request) {
+export async function requireInstructorOrAdmin(db: Db, request: Request) {
   const userId = await requireUserId(request);
-  const user = getUserById(userId);
+  const user = getUserById(db, userId);
 
   if (
     !user ||
